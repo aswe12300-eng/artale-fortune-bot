@@ -15,7 +15,7 @@ const REGISTER_ROLE_ID = "1487394336462209144";
 const REGISTER_CHANNEL_ID = "1487061918182015096";
 const REGISTER_LOG_CHANNEL_ID = "1529519154439258334";
 
-// V4.3: explicit guild staff roles (independent of Discord Administrator).
+// V4.4: explicit guild staff roles (independent of Discord Administrator).
 const CHARACTER_STAFF_ROLE_IDS = new Set([
   "1487145239922606123", // ㄅㄇ本人
   "1487011622798102660"  // ㄅㄇ幹部
@@ -568,21 +568,7 @@ function formatCharacterEmbed(user, data) {
       })
     )
     .addFields(
-      {
-        name: "角色名稱",
-        value: data.characterName,
-        inline: true
-      },
-      {
-        name: "等級",
-        value: `${data.level}`,
-        inline: true
-      },
-      {
-        name: "職業",
-        value: data.job,
-        inline: true
-      },
+      {name:"主號",value:`Lv.${data.level} ${data.job}`,inline:false},
       {
         name: "其他角色",
         value:
@@ -675,7 +661,7 @@ function v421Level(raw) {
   const m=t.match(/^(?:Lv\.?\s*)?(\d{1,3})\s*(?:等|級)?$/i);
   return m ? Number(m[1]) : NaN;
 }
-// V4.3: exact aliases; unknown text is retained for diagnostics.
+// V4.4: exact aliases; unknown text is retained for diagnostics.
 const JOB_ALIASES = new Map(Object.entries({
   '刀':'暗影神偷','刀賊':'暗影神偷','鏢':'夜使者','鏢賊':'夜使者','暗殺者':'夜使者',
   '祭司':'主教','僧侶':'主教','龍騎':'黑騎士','龍騎士':'黑騎士','火':'黑騎士',
@@ -713,7 +699,7 @@ async function v41Read(sheets, spreadsheetId, guildId) {
   const members = new Map();
   (result.data.values || []).forEach((r,i)=>{
     if (String(r[0]) !== guildId || !r[1]) return;
-    members.set(String(r[1]), {name: String(r[3] || '未命名'), level: v421Level(r[4]), job: canonicalJob(r[5]), extraCharacters: r[6] || '', row:i+2, rawLevel:r[4], rawJob:r[5]});
+    members.set(String(r[1]), {name: String(r[3] || '未命名'), level: v421Level(r[4]), job: canonicalJob(r[5]), extraCharacters: r[6] || '', row:i+2, rawLevel:r[4], rawJob:r[5], updatedAt:r[8] || "", userId:String(r[1])});
   });
   const issues = [], characters = [];
   for (const [userId, m] of members.entries()) {
@@ -741,7 +727,7 @@ async function v421Handle(message, content, sheets, spreadsheetId) {
     } catch (error) { console.error('異常角色權限重新驗證失敗', error); }
   }
   if (!authorized) {
-    await message.reply('此功能僅供伺服器擁有者、管理員或指定公會幹部使用（V4.3）。'); return true;
+    await message.reply('此功能僅供伺服器擁有者、管理員或指定公會幹部使用（V4.4）。'); return true;
   }
   const {issues}=await v41Read(sheets,spreadsheetId,message.guild.id);
   const lines=issues.map((x,i)=>`${i+1}. **${v41Safe(x.name)}**｜${x.slot}｜試算表第 ${x.row} 列\n原始資料：${v41Safe(x.raw)}\n原因：${x.reason}`);
@@ -749,7 +735,7 @@ async function v421Handle(message, content, sheets, spreadsheetId) {
   const dm=await message.author.createDM().catch(()=>null);
   if(!dm) {await message.reply('無法開啟私訊，請開啟伺服器成員私訊後重試。'); return true;}
   try {
-    await v41Send({channel:dm},'⚠️ EtheReal｜角色資料異常清單',lines.length?lines:['沒有發現格式異常。'],`共 ${issues.length} 筆｜唯讀檢查｜V4.3`);
+    await v41Send({channel:dm},'⚠️ EtheReal｜角色資料異常清單',lines.length?lines:['沒有發現格式異常。'],`共 ${issues.length} 筆｜唯讀檢查｜V4.4`);
     await message.reply('異常檢查結果已傳送至你的私訊。');
   } catch(error) {console.error('異常清單私訊失敗',error); await message.reply('無法傳送私訊，請確認私訊設定後重試。');}
   return true;
@@ -758,11 +744,11 @@ function v41Safe(s) {
   return String(s).replace(/[\r\n\t]/g,' ').replace(/@/g,'＠').replace(/([\\`*_~|<>])/g,'\\$1').slice(0,100);
 }
 async function v41Send(message, title, lines, note='') {
-  const pages = []; let page = '';
+  const pages = []; let page = ''; let count = 0;
   for (const raw of lines) {
     const line = raw.slice(0,3000);
-    if (page && page.length + line.length + 1 > 3400) {pages.push(page); page='';}
-    page += (page ? '\n' : '') + line;
+    if (page && (page.length + line.length + 2 > 1800 || count >= 8)) {pages.push(page); page=''; count=0;}
+    page += (page ? '\n\n' : '') + line; count++;
   }
   if (page || !pages.length) pages.push(page || '沒有符合的資料。');
   for (let i=0;i<pages.length;i++) {
@@ -780,7 +766,7 @@ async function v41Handle(message, content, sheets, spreadsheetId) {
   if (cmd === '角色查詢' && !arg.trim()) {
     await message.reply('使用方式：`-角色查詢 冰雷`、`-角色查詢 晴晴兒`、`-角色查詢 175`（指定等級）、`-角色查詢 170+`（至少170等）'); return true;
   }
-  const {members,characters,invalid} = await v41Read(sheets,spreadsheetId,message.guild.id);
+  const {members,characters,invalid} = await v44Active(message,sheets,spreadsheetId);
   const note = `依試算表登記資料統計${invalid ? `｜${invalid} 筆格式異常未計入` : ''}`;
   const avg = a => a.length ? (a.reduce((sum,c)=>sum+c.level,0)/a.length).toFixed(1) : '—';
   const mains = characters.filter(c=>c.slot==='主號');
@@ -788,17 +774,19 @@ async function v41Handle(message, content, sheets, spreadsheetId) {
   let lines = [];
   if (cmd==='公會名冊') {
     members.sort((a,b)=>b.level-a.level || a.name.localeCompare(b.name,'zh-Hant'));
-    lines = members.map((m,i)=>`${i+1}. **${v41Safe(m.name)}**｜${m.characters.map(c=>`${c.level}${v41Safe(c.job)}`).join(' / ') || '資料格式異常'}`);
+    lines = members.map((m,i)=>`${i+1}. **${v41Safe(m.name)}**\n${m.characters.map(c=>`${c.level}${v41Safe(c.job)}`).join(' / ') || '資料格式異常'}`);
   } else if (cmd==='角色查詢') {
     const q=arg.trim().toLowerCase(); const alias=canonicalJob(arg); 
     const numeric=q.match(/^(\d{1,3})(\+)?$/);
     const found=characters.filter(c=>numeric ? (numeric[2] ? c.level>=Number(numeric[1]) : c.level===Number(numeric[1])) : c.name.toLowerCase().includes(q)||c.job.toLowerCase().includes(q)||c.job===alias);
     found.sort((a,b)=>b.level-a.level);
-    lines=found.map(c=>`**${v41Safe(c.name)}**｜${c.slot}｜Lv.${c.level} ${v41Safe(c.job)}`);
+    lines=found.map(c=>`**${v41Safe(c.name)}**\nLv.${c.level} ${v41Safe(c.job)} · ${c.slot}`);
   } else if (cmd==='職業統計') {
-    lines=JOBS.map(j=>`**${j}**｜共 ${characters.filter(c=>c.job===j).length} 隻（主號 ${mains.filter(c=>c.job===j).length}／小號 ${extras.filter(c=>c.job===j).length}）`);
-    const other=characters.filter(c=>!JOBS.includes(c.job));
-    if(other.length) lines.push(`其他舊職業名稱｜${other.length} 隻`);
+    const stats=JOBS.map(job=>({job,main:mains.filter(c=>c.job===job).length,extra:extras.filter(c=>c.job===job).length})).filter(x=>x.main+x.extra>0).sort((a,b)=>(b.main+b.extra)-(a.main+a.extra));
+    const max=Math.max(1,...stats.map(x=>x.main+x.extra));
+    const chart=stats.map(x=>{const total=x.main+x.extra; const n=Math.max(1,Math.round(total/max*10)); const m=Math.round(n*x.main/total); return `**${x.job}**　${total} 隻\n${'🟪'.repeat(m)}${'🟦'.repeat(n-m)}　主 ${x.main} · 小 ${x.extra}`;});
+    await v41Send(message,'🍁 EtheReal｜職業分布',chart,`🟪 主號 ${mains.length}｜🟦 小號 ${extras.length}｜${note}`);
+    return true;
   } else {
     lines=[`登記成員：**${members.length} 人**`,`角色總數：**${characters.length} 隻**`,`主號：${mains.length} 隻｜平均 ${avg(mains)} 等`,`小號：${extras.length} 隻｜平均 ${avg(extras)} 等`,`全部角色平均：**${avg(characters)} 等**`];
   }
@@ -817,10 +805,10 @@ async function v42Handle(message, content, sheets, spreadsheetId) {
   if(!message.member?.roles.cache.has(REGISTER_ROLE_ID) && !message.member?.permissions.has('Administrator')) {await message.reply('此功能僅供公會成員使用。'); return true;}
   const [,cmd,raw='']=match; const job=canonicalJob(raw);
   if(cmd==='職業排行' && !JOBS.includes(job)) {await message.reply('使用方式：`-職業排行 冰雷`\n可選職業：'+JOBS.join('／')); return true;}
-  const {characters,invalid}=await v41Read(sheets,spreadsheetId,message.guild.id);
+  const {characters,invalid}=await v44Active(message,sheets,spreadsheetId);
   const mains=characters.filter(c=>c.slot==='主號'), extras=characters.filter(c=>c.slot!=='主號');
   const note='依登記等級統計｜同等級並列'+(invalid?`｜${invalid} 筆異常未計入`:'');
-  const line=c=>`${c.rank===1?'🥇':c.rank===2?'🥈':c.rank===3?'🥉':'#'+c.rank} **${v41Safe(c.name)}**｜${c.slot}｜Lv.${c.level} ${v41Safe(c.job)}`;
+  const line=c=>`${c.rank===1?'🥇':c.rank===2?'🥈':c.rank===3?'🥉':'#'+c.rank} **${v41Safe(c.name)}**\nLv.${c.level} ${v41Safe(c.job)} · ${c.slot}`;
   let lines;
   if(cmd==='我的排名') {
     const mine=characters.filter(c=>c.userId===message.author.id);
@@ -833,6 +821,67 @@ async function v42Handle(message, content, sheets, spreadsheetId) {
   }
   await v41Send(message,`🍁 EtheReal｜${cmd}${cmd==='職業排行'?' '+job:''}`,lines,note);
   return true;
+}
+
+const V44_REMINDER_CHANNEL = "1487061918182015096";
+const V44_DAYS = 30;
+const v44Locks = new Set();
+const v44Sent = new Map();
+function v44Date(raw) {
+  const m=String(raw).trim().match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:[ T]*(上午|下午)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (!m) return NaN;
+  let h=Number(m[5]||0); if(m[4]) h=h%12+(m[4]==='下午'?12:0);
+  const t=Date.UTC(+m[1],+m[2]-1,+m[3],h-8,+(m[6]||0),+(m[7]||0));
+  const check=new Date(t+8*3600000);
+  return check.getUTCFullYear()===+m[1] && check.getUTCMonth()===+m[2]-1 && check.getUTCDate()===+m[3] && h<24 && +(m[6]||0)<60 && +(m[7]||0)<60 ? t : NaN;
+}
+async function v44Snapshot(message,sheets,spreadsheetId) {
+  const all=await message.guild.members.fetch();
+  const active=all.filter(m=>!m.user.bot && m.roles.cache.has(REGISTER_ROLE_ID));
+  const data=await v41Read(sheets,spreadsheetId,message.guild.id);
+  const registered=data.members.filter(m=>active.has(m.userId));
+  const ids=new Set(registered.map(m=>m.userId));
+  const missing=[...active.values()].filter(m=>!ids.has(m.id));
+  const stale=registered.filter(m=>Number.isFinite(v44Date(m.updatedAt)) && Date.now()-v44Date(m.updatedAt)>=V44_DAYS*86400000);
+  const unknown=registered.filter(m=>!Number.isFinite(v44Date(m.updatedAt)));
+  const departed=data.members.filter(m=>!all.has(m.userId));
+  return {active,registered,ids,missing,stale,unknown,departed,data};
+}
+async function v44Active(message,sheets,spreadsheetId) {
+  const x=await v44Snapshot(message,sheets,spreadsheetId);
+  return {members:x.registered,characters:x.data.characters.filter(c=>x.ids.has(c.userId)),invalid:x.data.issues.filter(c=>x.ids.has(c.userId)).length};
+}
+async function v44Handle(message,content,sheets,spreadsheetId) {
+  const m=content.match(/^-(未登記名單|登記進度|未更新名單|提醒登記|提醒更新|退會名單)(?:\s+(確認))?$/);
+  if(!m) return false;
+  if(!hasCharacterStaffAccess(message.guild,message.member,message.author.id)) {await message.reply('此功能僅供公會幹部使用。');return true;}
+  const cmd=m[1], reminder=cmd.startsWith('提醒');
+  const x=await v44Snapshot(message,sheets,spreadsheetId);
+  const names=a=>a.map(z=>`**${v41Safe(z.name || z.displayName)}**`);
+  let lines=[];
+  if(cmd==='登記進度') {const pct=x.active.size?Math.round(x.registered.length/x.active.size*100):0;const n=Math.round(pct/10);lines=[`**${pct}%**　${'█'.repeat(n)}${'░'.repeat(10-n)}`,`現役成員：${x.active.size} 人　已登記：${x.registered.length} 人`,`未登記：${x.missing.length} 人　30 天未更新：${x.stale.length} 人`,`日期不明：${x.unknown.length} 人`];}
+  else if(cmd==='未登記名單') lines=names(x.missing);
+  else if(cmd==='退會名單') lines=names(x.departed);
+  else if(cmd==='未更新名單') lines=[...x.stale.map(z=>`**${v41Safe(z.name)}**\n最後更新：${v41Safe(z.updatedAt)}`),...x.unknown.map(z=>`**${v41Safe(z.name)}** · 日期不明（不自動提醒）`)];
+  else {
+    const targets=(cmd==='提醒登記'?x.missing.map(z=>z.id):x.stale.map(z=>z.userId));
+    if(!m[2]) {await message.reply(`符合條件 ${targets.length} 人。確認發送請輸入 \`-${cmd} 確認\`。`);return true;}
+    const key=message.guild.id+':'+cmd;
+    if(v44Locks.has(key)){await message.reply('提醒正在發送中。');return true;}
+    v44Locks.add(key);
+    try {
+      const channel=await message.guild.channels.fetch(V44_REMINDER_CHANNEL);
+      if(!channel?.isTextBased() || typeof channel.send!=='function') throw new Error('提醒頻道不可發送');
+      let sent=0;
+      for(let i=0;i<targets.length;i+=40){const ids=targets.slice(i,i+40).filter(id=>Date.now()-(v44Sent.get(key+':'+id)||0)>=86400000);if(!ids.length)continue;
+        await channel.send({content:`🍁 ${cmd==='提醒登記'?'角色登記提醒：有空請輸入 `-登記角色` 完成登記。':'角色更新提醒：若角色資料有變動，請輸入 `-更新等級` 更新資料。'}\n${ids.map(id=>`<@${id}>`).join(' ')}`,allowedMentions:{parse:[],users:ids}});
+        ids.forEach(id=>v44Sent.set(key+':'+id,Date.now()));sent+=ids.length;
+      }
+      await message.reply(`已提醒 ${sent} 人；其餘無需提醒或本次執行期間 24 小時內已提醒。`);
+    } finally {v44Locks.delete(key);}
+    return true;
+  }
+  await v41Send(message,`🍁 EtheReal｜${cmd}`,lines,'現役成員依公會身分組判定');return true;
 }
 
 function setupRegistration(client) {
@@ -890,6 +939,7 @@ function setupRegistration(client) {
         const content =
           message.content.trim();
 
+        if (await v44Handle(message, content, sheets, spreadsheetId)) return;
         if (await v421Handle(message, content, sheets, spreadsheetId)) return;
         if (await v42Handle(message, content, sheets, spreadsheetId)) return;
         if (await v41Handle(message, content, sheets, spreadsheetId)) return;
