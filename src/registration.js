@@ -15,7 +15,7 @@ const REGISTER_ROLE_ID = "1487394336462209144";
 const REGISTER_CHANNEL_ID = "1487061918182015096";
 const REGISTER_LOG_CHANNEL_ID = "1529519154439258334";
 
-// V4.2.5: explicit guild staff roles (independent of Discord Administrator).
+// V4.3: explicit guild staff roles (independent of Discord Administrator).
 const CHARACTER_STAFF_ROLE_IDS = new Set([
   "1487145239922606123", // ㄅㄇ本人
   "1487011622798102660"  // ㄅㄇ幹部
@@ -24,6 +24,26 @@ function hasCharacterStaffAccess(guild, member, userId) {
   return Boolean(guild && userId && (guild.ownerId === userId ||
     member?.permissions?.has('Administrator') ||
     [...CHARACTER_STAFF_ROLE_IDS].some(id => member?.roles?.cache?.has(id))));
+}
+
+const MILESTONE_CHANNEL_ID = "1487061918182015096";
+const MILESTONE_LEVELS = [120,150,170,180,190,200];
+
+function milestoneCrossings(previous, next, recorded = 0) {
+  return MILESTONE_LEVELS.filter(n => n > Math.max(previous, recorded) && n <= next);
+}
+
+async function sendMilestone(interaction, job, previous, next, crossed, target) {
+  if (!crossed.length) return;
+  try {
+    const channel = await interaction.guild.channels.fetch(MILESTONE_CHANNEL_ID);
+    if (!channel?.isTextBased() || typeof channel.send !== "function") throw new Error("祝賀頻道不可發送");
+    const embed = new EmbedBuilder().setColor("#F1C40F").setTitle("🎉 公會升級喜報 🎉")
+      .setDescription(`恭喜 <@${interaction.user.id}> 達成新的等級里程碑！\n\n**🏆 Lv.${next} ${job}｜${target === "main" ? "主號" : "小號"}**`)
+      .addFields({name:"升級前",value:`${previous} 等`,inline:true},{name:"升級後",value:`${next} 等`,inline:true},{name:"達成里程碑",value:crossed.map(n=>`${n} 等`).join("、")})
+      .setFooter({text:"🍁 EtheReal｜等級成就系統"}).setTimestamp();
+    await channel.send({content:`🎉 <@${interaction.user.id}>`,embeds:[embed],allowedMentions:{users:[interaction.user.id]}});
+  } catch (error) { console.error("里程碑祝賀發送失敗（紀錄已保留）",error); }
 }
 
 const CHARACTER_SHEET_NAME = "角色登記";
@@ -303,7 +323,7 @@ async function ensureCharacterSheet(sheets, spreadsheetId) {
 
   await sheets.spreadsheets.values.update({
     spreadsheetId,
-    range: `${CHARACTER_SHEET_NAME}!A1:I1`,
+    range: `${CHARACTER_SHEET_NAME}!A1:J1`,
     valueInputOption: "RAW",
     requestBody: {
       values: [[
@@ -315,7 +335,8 @@ async function ensureCharacterSheet(sheets, spreadsheetId) {
         "主要職業",
         "其他角色",
         "完整暱稱",
-        "最後更新"
+        "最後更新",
+        "里程碑紀錄"
       ]]
     }
   });
@@ -335,7 +356,7 @@ async function getCharacterRegistration(
   const result =
     await sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${CHARACTER_SHEET_NAME}!A2:I`
+      range: `${CHARACTER_SHEET_NAME}!A2:J`
     });
 
   const rows = result.data.values || [];
@@ -362,14 +383,16 @@ async function getCharacterRegistration(
     job: row[5] || "",
     extraCharacters: row[6] || "",
     nickname: row[7] || "",
-    updatedAt: row[8] || ""
+    updatedAt: row[8] || "",
+    milestoneRaw: row[9] || ""
   };
 }
 
 async function saveCharacterRegistration(
   sheets,
   spreadsheetId,
-  data
+  data,
+  milestoneLedger = null
 ) {
   await ensureCharacterSheet(
     sheets,
@@ -396,12 +419,14 @@ async function saveCharacterRegistration(
     data.updatedAt
   ]];
 
+  if (milestoneLedger !== null) values[0].push(JSON.stringify(milestoneLedger));
+
   if (existing) {
     await sheets.spreadsheets.values.update({
       spreadsheetId,
       range:
         `${CHARACTER_SHEET_NAME}!A` +
-        `${existing.rowNumber}:I` +
+        `${existing.rowNumber}:${milestoneLedger === null ? "I" : "J"}` +
         `${existing.rowNumber}`,
       valueInputOption: "RAW",
       requestBody: {
@@ -650,7 +675,7 @@ function v421Level(raw) {
   const m=t.match(/^(?:Lv\.?\s*)?(\d{1,3})\s*(?:等|級)?$/i);
   return m ? Number(m[1]) : NaN;
 }
-// V4.2.5: exact aliases; unknown text is retained for diagnostics.
+// V4.3: exact aliases; unknown text is retained for diagnostics.
 const JOB_ALIASES = new Map(Object.entries({
   '刀':'暗影神偷','刀賊':'暗影神偷','鏢':'夜使者','鏢賊':'夜使者','暗殺者':'夜使者',
   '祭司':'主教','僧侶':'主教','龍騎':'黑騎士','龍騎士':'黑騎士','火':'黑騎士',
@@ -716,7 +741,7 @@ async function v421Handle(message, content, sheets, spreadsheetId) {
     } catch (error) { console.error('異常角色權限重新驗證失敗', error); }
   }
   if (!authorized) {
-    await message.reply('此功能僅供伺服器擁有者、管理員或指定公會幹部使用（V4.2.5）。'); return true;
+    await message.reply('此功能僅供伺服器擁有者、管理員或指定公會幹部使用（V4.3）。'); return true;
   }
   const {issues}=await v41Read(sheets,spreadsheetId,message.guild.id);
   const lines=issues.map((x,i)=>`${i+1}. **${v41Safe(x.name)}**｜${x.slot}｜試算表第 ${x.row} 列\n原始資料：${v41Safe(x.raw)}\n原因：${x.reason}`);
@@ -724,7 +749,7 @@ async function v421Handle(message, content, sheets, spreadsheetId) {
   const dm=await message.author.createDM().catch(()=>null);
   if(!dm) {await message.reply('無法開啟私訊，請開啟伺服器成員私訊後重試。'); return true;}
   try {
-    await v41Send({channel:dm},'⚠️ EtheReal｜角色資料異常清單',lines.length?lines:['沒有發現格式異常。'],`共 ${issues.length} 筆｜唯讀檢查｜V4.2.5`);
+    await v41Send({channel:dm},'⚠️ EtheReal｜角色資料異常清單',lines.length?lines:['沒有發現格式異常。'],`共 ${issues.length} 筆｜唯讀檢查｜V4.3`);
     await message.reply('異常檢查結果已傳送至你的私訊。');
   } catch(error) {console.error('異常清單私訊失敗',error); await message.reply('無法傳送私訊，請確認私訊設定後重試。');}
   return true;
@@ -1354,6 +1379,7 @@ function setupRegistration(client) {
           const [, target, snapshot] = interaction.customId.split(":");
           const before = buildNickname(data).full;
           let updatedJob = data.job;
+          let previousLevel = data.level;
           if (target === "main") {
             if (`${data.level}${data.job}` !== snapshot) return interaction.editReply("角色資料已變更，請重新選擇。");
             data.level = newLevel;
@@ -1363,6 +1389,7 @@ function setupRegistration(client) {
             const selected = parseExtra(extras[index] || "");
             if (!Number.isInteger(index) || !selected || extras[index] !== snapshot) return interaction.editReply("角色資料已變更，請重新選擇。");
             updatedJob = selected.job;
+            previousLevel = selected.level;
             extras[index] = `${newLevel}${updatedJob}`;
             data.extraCharacters = extras.join("/");
           }
@@ -1385,11 +1412,15 @@ function setupRegistration(client) {
           data.nickname =
             names.nickname;
 
-          await saveCharacterRegistration(
-            sheets,
-            spreadsheetId,
-            data
-          );
+          let ledger = {};
+          try { ledger = JSON.parse(data.milestoneRaw || "{}"); if (!ledger || typeof ledger !== "object" || Array.isArray(ledger)) throw new Error("invalid ledger"); }
+          catch (error) { return interaction.editReply("里程碑紀錄格式異常，請通知管理員，未修改資料。"); }
+          const key = canonicalJob(updatedJob);
+          const crossed = JOBS.includes(key) ? milestoneCrossings(previousLevel, newLevel, Number(ledger[key]) || 0) : [];
+          if (JOBS.includes(key)) ledger[key] = Math.max(Number(ledger[key]) || 0, previousLevel, newLevel);
+          await saveCharacterRegistration(sheets, spreadsheetId, data, ledger);
+          await sendMilestone(interaction, updatedJob, previousLevel, newLevel, crossed, target);
+
 
           const nickResult =
             await trySetNickname(
