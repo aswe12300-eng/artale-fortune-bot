@@ -15,6 +15,17 @@ const REGISTER_ROLE_ID = "1487394336462209144";
 const REGISTER_CHANNEL_ID = "1487061918182015096";
 const REGISTER_LOG_CHANNEL_ID = "1529519154439258334";
 
+// V4.2.3: explicit guild staff roles (independent of Discord Administrator).
+const CHARACTER_STAFF_ROLE_IDS = new Set([
+  "1487145239922606123", // ㄅㄇ本人
+  "1487011622798102660"  // ㄅㄇ幹部
+]);
+function hasCharacterStaffAccess(guild, member, userId) {
+  return Boolean(guild && userId && (guild.ownerId === userId ||
+    member?.permissions?.has('Administrator') ||
+    [...CHARACTER_STAFF_ROLE_IDS].some(id => member?.roles?.cache?.has(id))));
+}
+
 const CHARACTER_SHEET_NAME = "角色登記";
 
 const JOBS = [
@@ -674,16 +685,16 @@ async function v41Read(sheets, spreadsheetId, guildId) {
 async function v421Handle(message, content, sheets, spreadsheetId) {
   if(content !== '-異常角色') return false;
   // Resolve current guild ownership and member permissions from Discord if cache is insufficient.
-  let authorized = message.author.id === message.guild.ownerId || Boolean(message.member?.permissions.has('Administrator'));
+  let authorized = hasCharacterStaffAccess(message.guild, message.member, message.author.id);
   if (!authorized) {
     try {
       const guild = await message.guild.fetch();
       const member = await guild.members.fetch({user: message.author.id, force: true});
-      authorized = message.author.id === guild.ownerId || Boolean(member.permissions.has('Administrator'));
+      authorized = hasCharacterStaffAccess(guild, member, message.author.id);
     } catch (error) { console.error('異常角色權限重新驗證失敗', error); }
   }
   if (!authorized) {
-    await message.reply('此功能僅供管理員使用。'); return true;
+    await message.reply('此功能僅供伺服器擁有者、管理員或指定公會幹部使用（V4.2.3）。'); return true;
   }
   const {issues}=await v41Read(sheets,spreadsheetId,message.guild.id);
   const lines=issues.map((x,i)=>`${i+1}. **${v41Safe(x.name)}**｜${x.slot}｜試算表第 ${x.row} 列\n原始資料：${v41Safe(x.raw)}\n原因：${x.reason}`);
@@ -691,7 +702,7 @@ async function v421Handle(message, content, sheets, spreadsheetId) {
   const dm=await message.author.createDM().catch(()=>null);
   if(!dm) {await message.reply('無法開啟私訊，請開啟伺服器成員私訊後重試。'); return true;}
   try {
-    await v41Send({channel:dm},'⚠️ EtheReal｜角色資料異常清單',lines.length?lines:['沒有發現格式異常。'],`共 ${issues.length} 筆｜唯讀檢查`);
+    await v41Send({channel:dm},'⚠️ EtheReal｜角色資料異常清單',lines.length?lines:['沒有發現格式異常。'],`共 ${issues.length} 筆｜唯讀檢查｜V4.2.3`);
     await message.reply('異常檢查結果已傳送至你的私訊。');
   } catch(error) {console.error('異常清單私訊失敗',error); await message.reply('無法傳送私訊，請確認私訊設定後重試。');}
   return true;
