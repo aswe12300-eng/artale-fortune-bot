@@ -632,6 +632,81 @@ function v3Modal(id,title,label,value,max=20) {
   return new ModalBuilder().setCustomId(`v3:${id}`).setTitle(title).addComponents(new ActionRowBuilder().addComponents(input));
 }
 
+// V4.1: read-only guild directory and statistics.
+async function v41Read(sheets, spreadsheetId, guildId) {
+  const result = await sheets.spreadsheets.values.get({spreadsheetId, range: `${CHARACTER_SHEET_NAME}!A2:I`});
+  const members = new Map();
+  for (const r of result.data.values || []) {
+    if (String(r[0]) !== guildId || !r[1]) continue;
+    members.set(String(r[1]), {name: String(r[3] || '未命名'), level: Number(r[4]), job: String(r[5] || ''), extraCharacters: r[6] || ''});
+  }
+  const valid = c => c && Number.isInteger(c.level) && c.level >= 1 && c.level <= 300 && c.job.trim();
+  let invalid = 0;
+  const characters = [];
+  for (const m of members.values()) {
+    m.characters = [];
+    const add = (c, slot) => {
+      if (!valid(c)) { invalid++; return; }
+      const entry = {name:m.name, level:c.level, job:c.job.trim(), slot};
+      m.characters.push(entry); characters.push(entry);
+    };
+    add(m, '主號');
+    extraList(m).forEach((s,i) => add(parseExtra(s), `小號 ${i+1}`));
+  }
+  return {members:[...members.values()], characters, invalid};
+}
+function v41Safe(s) {
+  return String(s).replace(/[\r\n\t]/g,' ').replace(/@/g,'＠').replace(/([\\`*_~|<>])/g,'\\$1').slice(0,100);
+}
+async function v41Send(message, title, lines, note='') {
+  const pages = []; let page = '';
+  for (const raw of lines) {
+    const line = raw.slice(0,3000);
+    if (page && page.length + line.length + 1 > 3400) {pages.push(page); page='';}
+    page += (page ? '\n' : '') + line;
+  }
+  if (page || !pages.length) pages.push(page || '沒有符合的資料。');
+  for (let i=0;i<pages.length;i++) {
+    const embed = new EmbedBuilder().setColor('#9B59FF').setTitle(title).setDescription(pages[i]).setFooter({text:`第 ${i+1}/${pages.length} 頁${note ? '｜'+note : ''}`});
+    await message.channel.send({embeds:[embed], allowedMentions:{parse:[]}});
+  }
+}
+async function v41Handle(message, content, sheets, spreadsheetId) {
+  const match = content.match(/^-(公會名冊|角色查詢|職業統計|公會統計)(?:\s+(.*))?$/);
+  if (!match) return false;
+  if (!message.member?.roles.cache.has(REGISTER_ROLE_ID) && !message.member?.permissions.has('Administrator')) {
+    await message.reply('此功能僅供公會成員使用。'); return true;
+  }
+  const [,cmd,arg=''] = match;
+  if (cmd === '角色查詢' && !arg.trim()) {
+    await message.reply('使用方式：`-角色查詢 冰雷`、`-角色查詢 晴晴兒`、`-角色查詢 175`（指定等級）、`-角色查詢 170+`（至少170等）'); return true;
+  }
+  const {members,characters,invalid} = await v41Read(sheets,spreadsheetId,message.guild.id);
+  const note = `依試算表登記資料統計${invalid ? `｜${invalid} 筆格式異常未計入` : ''}`;
+  const avg = a => a.length ? (a.reduce((sum,c)=>sum+c.level,0)/a.length).toFixed(1) : '—';
+  const mains = characters.filter(c=>c.slot==='主號');
+  const extras = characters.filter(c=>c.slot!=='主號');
+  let lines = [];
+  if (cmd==='公會名冊') {
+    members.sort((a,b)=>b.level-a.level || a.name.localeCompare(b.name,'zh-Hant'));
+    lines = members.map((m,i)=>`${i+1}. **${v41Safe(m.name)}**｜${m.characters.map(c=>`${c.level}${v41Safe(c.job)}`).join(' / ') || '資料格式異常'}`);
+  } else if (cmd==='角色查詢') {
+    const q=arg.trim().toLowerCase();
+    const numeric=q.match(/^(\d{1,3})(\+)?$/);
+    const found=characters.filter(c=>numeric ? (numeric[2] ? c.level>=Number(numeric[1]) : c.level===Number(numeric[1])) : c.name.toLowerCase().includes(q)||c.job.toLowerCase().includes(q));
+    found.sort((a,b)=>b.level-a.level);
+    lines=found.map(c=>`**${v41Safe(c.name)}**｜${c.slot}｜Lv.${c.level} ${v41Safe(c.job)}`);
+  } else if (cmd==='職業統計') {
+    lines=JOBS.map(j=>`**${j}**｜共 ${characters.filter(c=>c.job===j).length} 隻（主號 ${mains.filter(c=>c.job===j).length}／小號 ${extras.filter(c=>c.job===j).length}）`);
+    const other=characters.filter(c=>!JOBS.includes(c.job));
+    if(other.length) lines.push(`其他舊職業名稱｜${other.length} 隻`);
+  } else {
+    lines=[`登記成員：**${members.length} 人**`,`角色總數：**${characters.length} 隻**`,`主號：${mains.length} 隻｜平均 ${avg(mains)} 等`,`小號：${extras.length} 隻｜平均 ${avg(extras)} 等`,`全部角色平均：**${avg(characters)} 等**`];
+  }
+  await v41Send(message,`🍁 EtheReal｜${cmd}`,lines,note);
+  return true;
+}
+
 function setupRegistration(client) {
   const sheets = createSheetsClient();
   const spreadsheetId = process.env.SHEET_ID;
@@ -686,6 +761,8 @@ function setupRegistration(client) {
 
         const content =
           message.content.trim();
+
+        if (await v41Handle(message, content, sheets, spreadsheetId)) return;
 
         if (
           [
