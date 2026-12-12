@@ -673,7 +673,16 @@ async function v41Read(sheets, spreadsheetId, guildId) {
 }
 async function v421Handle(message, content, sheets, spreadsheetId) {
   if(content !== '-異常角色') return false;
-  if(message.author.id !== message.guild.ownerId && !message.member?.permissions.has('Administrator')) {
+  // Resolve current guild ownership and member permissions from Discord if cache is insufficient.
+  let authorized = message.author.id === message.guild.ownerId || Boolean(message.member?.permissions.has('Administrator'));
+  if (!authorized) {
+    try {
+      const guild = await message.guild.fetch();
+      const member = await guild.members.fetch({user: message.author.id, force: true});
+      authorized = message.author.id === guild.ownerId || Boolean(member.permissions.has('Administrator'));
+    } catch (error) { console.error('異常角色權限重新驗證失敗', error); }
+  }
+  if (!authorized) {
     await message.reply('此功能僅供管理員使用。'); return true;
   }
   const {issues}=await v41Read(sheets,spreadsheetId,message.guild.id);
