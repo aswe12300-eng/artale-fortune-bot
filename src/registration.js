@@ -15,7 +15,7 @@ const REGISTER_ROLE_ID = "1487394336462209144";
 const REGISTER_CHANNEL_ID = "1487061918182015096";
 const REGISTER_LOG_CHANNEL_ID = "1529519154439258334";
 
-// V4.2.4: explicit guild staff roles (independent of Discord Administrator).
+// V4.2.5: explicit guild staff roles (independent of Discord Administrator).
 const CHARACTER_STAFF_ROLE_IDS = new Set([
   "1487145239922606123", // ㄅㄇ本人
   "1487011622798102660"  // ㄅㄇ幹部
@@ -650,12 +650,17 @@ function v421Level(raw) {
   const m=t.match(/^(?:Lv\.?\s*)?(\d{1,3})\s*(?:等|級)?$/i);
   return m ? Number(m[1]) : NaN;
 }
-// V4.2.4: exact aliases; unknown text is retained for diagnostics.
+// V4.2.5: exact aliases; unknown text is retained for diagnostics.
 const JOB_ALIASES = new Map(Object.entries({
   '刀':'暗影神偷','刀賊':'暗影神偷','鏢':'夜使者','鏢賊':'夜使者','暗殺者':'夜使者',
   '祭司':'主教','僧侶':'主教','龍騎':'黑騎士','龍騎士':'黑騎士','火':'黑騎士',
   '弩':'神射手','弩手':'神射手','冰':'冰雷','槍手':'槍神','格鬥家':'拳霸',
-  '槍神':'槍神','火毒':'火毒','暗影':'暗影神偷','神偷':'暗影神偷'
+  '槍神':'槍神','火毒':'火毒','暗影':'暗影神偷','神偷':'暗影神偷',
+  '聖騎':'聖騎士','騎士':'聖騎士','黑騎':'黑騎士','標賊':'夜使者','標':'夜使者',
+  '十字軍':'英雄','見習騎士':'聖騎士','槍騎兵':'黑騎士',
+  '冰雷巫師':'冰雷','冰雷魔導士':'冰雷','火毒巫師':'火毒','火毒魔導士':'火毒',
+  '獵人':'箭神','遊俠':'箭神','狙擊手':'神射手','刺客':'夜使者',
+  '打手':'拳霸','鬥士':'拳霸','神槍手':'槍神','神射手':'神射手'
 }));
 function canonicalJob(raw) {
   const t=String(raw ?? '').normalize('NFKC').trim();
@@ -711,7 +716,7 @@ async function v421Handle(message, content, sheets, spreadsheetId) {
     } catch (error) { console.error('異常角色權限重新驗證失敗', error); }
   }
   if (!authorized) {
-    await message.reply('此功能僅供伺服器擁有者、管理員或指定公會幹部使用（V4.2.4）。'); return true;
+    await message.reply('此功能僅供伺服器擁有者、管理員或指定公會幹部使用（V4.2.5）。'); return true;
   }
   const {issues}=await v41Read(sheets,spreadsheetId,message.guild.id);
   const lines=issues.map((x,i)=>`${i+1}. **${v41Safe(x.name)}**｜${x.slot}｜試算表第 ${x.row} 列\n原始資料：${v41Safe(x.raw)}\n原因：${x.reason}`);
@@ -719,7 +724,7 @@ async function v421Handle(message, content, sheets, spreadsheetId) {
   const dm=await message.author.createDM().catch(()=>null);
   if(!dm) {await message.reply('無法開啟私訊，請開啟伺服器成員私訊後重試。'); return true;}
   try {
-    await v41Send({channel:dm},'⚠️ EtheReal｜角色資料異常清單',lines.length?lines:['沒有發現格式異常。'],`共 ${issues.length} 筆｜唯讀檢查｜V4.2.4`);
+    await v41Send({channel:dm},'⚠️ EtheReal｜角色資料異常清單',lines.length?lines:['沒有發現格式異常。'],`共 ${issues.length} 筆｜唯讀檢查｜V4.2.5`);
     await message.reply('異常檢查結果已傳送至你的私訊。');
   } catch(error) {console.error('異常清單私訊失敗',error); await message.reply('無法傳送私訊，請確認私訊設定後重試。');}
   return true;
