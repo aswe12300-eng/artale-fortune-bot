@@ -636,27 +636,56 @@ function v3Modal(id,title,label,value,max=20) {
 }
 
 // V4.1: read-only guild directory and statistics.
+// V4.2.1: conservative legacy-format recognition (read only).
+function v421Level(raw) {
+  const t=String(raw ?? '').normalize('NFKC').trim();
+  const m=t.match(/^(?:Lv\.?\s*)?(\d{1,3})\s*(?:等|級)?$/i);
+  return m ? Number(m[1]) : NaN;
+}
+function v421Extra(raw) {
+  const t=String(raw).normalize('NFKC').trim();
+  const m=t.match(/^(?:Lv\.?\s*)?(\d{1,3})\s*(?:等|級)?\s*([^\d]+)$/i);
+  if(m) return {level:Number(m[1]),job:m[2].trim()};
+  const reverse=t.match(/^([^\d]+?)\s*(\d{1,3})\s*(?:等|級)?$/);
+  if(reverse && JOBS.includes(reverse[1].trim())) return {level:Number(reverse[2]),job:reverse[1].trim()};
+  return null;
+}
 async function v41Read(sheets, spreadsheetId, guildId) {
   const result = await sheets.spreadsheets.values.get({spreadsheetId, range: `${CHARACTER_SHEET_NAME}!A2:I`});
   const members = new Map();
-  for (const r of result.data.values || []) {
-    if (String(r[0]) !== guildId || !r[1]) continue;
-    members.set(String(r[1]), {name: String(r[3] || '未命名'), level: Number(r[4]), job: String(r[5] || ''), extraCharacters: r[6] || ''});
-  }
-  const valid = c => c && Number.isInteger(c.level) && c.level >= 1 && c.level <= 300 && c.job.trim();
-  let invalid = 0;
-  const characters = [];
+  (result.data.values || []).forEach((r,i)=>{
+    if (String(r[0]) !== guildId || !r[1]) return;
+    members.set(String(r[1]), {name: String(r[3] || '未命名'), level: v421Level(r[4]), job: String(r[5] || '').normalize('NFKC').trim(), extraCharacters: r[6] || '', row:i+2, rawLevel:r[4], rawJob:r[5]});
+  });
+  const issues = [], characters = [];
   for (const [userId, m] of members.entries()) {
     m.characters = [];
-    const add = (c, slot) => {
-      if (!valid(c)) { invalid++; return; }
+    const add = (c, slot, raw) => {
+      const reason = !c ? '無法辨識等級與職業格式' : !Number.isInteger(c.level) || c.level < 1 || c.level > 300 ? '等級缺失或不在 1～300 範圍' : !c.job.trim() ? '缺少職業' : '';
+      if(reason) {issues.push({name:m.name,userId,row:m.row,slot,raw,reason}); return;}
       const entry = {userId, name:m.name, level:c.level, job:c.job.trim(), slot};
       m.characters.push(entry); characters.push(entry);
     };
-    add(m, '主號');
-    extraList(m).forEach((s,i) => add(parseExtra(s), `小號 ${i+1}`));
+    add(m, '主號', `等級：${m.rawLevel ?? '空白'}／職業：${m.rawJob ?? '空白'}`);
+    String(m.extraCharacters).split(/[/／、,，;；\n]+/).map(x=>x.trim()).filter(Boolean).forEach((raw,i)=>add(v421Extra(raw),`小號 ${i+1}`,raw));
   }
-  return {members:[...members.values()], characters, invalid};
+  return {members:[...members.values()], characters, invalid:issues.length, issues};
+}
+async function v421Handle(message, content, sheets, spreadsheetId) {
+  if(content !== '-異常角色') return false;
+  if(message.author.id !== message.guild.ownerId && !message.member?.permissions.has('Administrator')) {
+    await message.reply('此功能僅供管理員使用。'); return true;
+  }
+  const {issues}=await v41Read(sheets,spreadsheetId,message.guild.id);
+  const lines=issues.map((x,i)=>`${i+1}. **${v41Safe(x.name)}**｜${x.slot}｜試算表第 ${x.row} 列\n原始資料：${v41Safe(x.raw)}\n原因：${x.reason}`);
+  // Send diagnostics privately to avoid exposing member records in public channels.
+  const dm=await message.author.createDM().catch(()=>null);
+  if(!dm) {await message.reply('無法開啟私訊，請開啟伺服器成員私訊後重試。'); return true;}
+  try {
+    await v41Send({channel:dm},'⚠️ EtheReal｜角色資料異常清單',lines.length?lines:['沒有發現格式異常。'],`共 ${issues.length} 筆｜唯讀檢查`);
+    await message.reply('異常檢查結果已傳送至你的私訊。');
+  } catch(error) {console.error('異常清單私訊失敗',error); await message.reply('無法傳送私訊，請確認私訊設定後重試。');}
+  return true;
 }
 function v41Safe(s) {
   return String(s).replace(/[\r\n\t]/g,' ').replace(/@/g,'＠').replace(/([\\`*_~|<>])/g,'\\$1').slice(0,100);
@@ -794,6 +823,7 @@ function setupRegistration(client) {
         const content =
           message.content.trim();
 
+        if (await v421Handle(message, content, sheets, spreadsheetId)) return;
         if (await v42Handle(message, content, sheets, spreadsheetId)) return;
         if (await v41Handle(message, content, sheets, spreadsheetId)) return;
 
