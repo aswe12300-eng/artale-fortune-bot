@@ -15,7 +15,7 @@ const REGISTER_ROLE_ID = "1487394336462209144";
 const REGISTER_CHANNEL_ID = "1487061918182015096";
 const REGISTER_LOG_CHANNEL_ID = "1529519154439258334";
 
-// V4.2.3: explicit guild staff roles (independent of Discord Administrator).
+// V4.2.4: explicit guild staff roles (independent of Discord Administrator).
 const CHARACTER_STAFF_ROLE_IDS = new Set([
   "1487145239922606123", // ㄅㄇ本人
   "1487011622798102660"  // ㄅㄇ幹部
@@ -256,12 +256,9 @@ function createLevelUpdateModal(target = "main", initial = "") {
   return modal;
 }
 function extraList(data) {
-  return String(data.extraCharacters || "").split("/").map(x => x.trim()).filter(Boolean);
+  return splitLegacy(data.extraCharacters);
 }
-function parseExtra(text) {
-  const m = text.match(/^(\d{1,3})\s*(.+)$/);
-  return m ? { level: Number(m[1]), job: m[2] } : null;
-}
+function parseExtra(text) { return v421Extra(text); }
 function createTargetSelect(data, requested = "") {
   const options = [{label: `主號｜${data.level}${data.job}`, value: "main"}];
   extraList(data).slice(0,24).forEach((text,i) => {
@@ -653,32 +650,52 @@ function v421Level(raw) {
   const m=t.match(/^(?:Lv\.?\s*)?(\d{1,3})\s*(?:等|級)?$/i);
   return m ? Number(m[1]) : NaN;
 }
+// V4.2.4: exact aliases; unknown text is retained for diagnostics.
+const JOB_ALIASES = new Map(Object.entries({
+  '刀':'暗影神偷','刀賊':'暗影神偷','鏢':'夜使者','鏢賊':'夜使者','暗殺者':'夜使者',
+  '祭司':'主教','僧侶':'主教','龍騎':'黑騎士','龍騎士':'黑騎士','火':'黑騎士',
+  '弩':'神射手','弩手':'神射手','冰':'冰雷','槍手':'槍神','格鬥家':'拳霸',
+  '槍神':'槍神','火毒':'火毒','暗影':'暗影神偷','神偷':'暗影神偷'
+}));
+function canonicalJob(raw) {
+  const t=String(raw ?? '').normalize('NFKC').trim();
+  return JOB_ALIASES.get(t) || t;
+}
 function v421Extra(raw) {
   const t=String(raw).normalize('NFKC').trim();
   const m=t.match(/^(?:Lv\.?\s*)?(\d{1,3})\s*(?:等|級)?\s*([^\d]+)$/i);
-  if(m) return {level:Number(m[1]),job:m[2].trim()};
-  const reverse=t.match(/^([^\d]+?)\s*(\d{1,3})\s*(?:等|級)?$/);
-  if(reverse && JOBS.includes(reverse[1].trim())) return {level:Number(reverse[2]),job:reverse[1].trim()};
-  return null;
+  const r=t.match(/^([^\d]+?)\s*(\d{1,3})\s*(?:等|級)?$/);
+  const c=m?{level:Number(m[1]),job:canonicalJob(m[2])}:r?{level:Number(r[2]),job:canonicalJob(r[1])}:null;
+  return c && c.level>=1 && c.level<=300 && JOBS.includes(c.job) ? c : null;
+}
+function splitLegacy(raw) {
+  return String(raw ?? '').split(/[/／、,，;；\n]+/).map(x=>x.trim()).filter(Boolean).flatMap(original=>{
+    const t=original.normalize('NFKC').trim();
+    if(v421Extra(t)) return [original];
+    const parts=t.match(/(?:Lv\.?\s*)?\d{1,3}\s*(?:等|級)?\s*[^\d]+/gi)||[];
+    // Only split if the entire string is consumed and every role is recognized.
+    if(parts.length>1 && parts.join('')===t && parts.every(v421Extra)) return parts.map(x=>x.trim());
+    return [original];
+  });
 }
 async function v41Read(sheets, spreadsheetId, guildId) {
   const result = await sheets.spreadsheets.values.get({spreadsheetId, range: `${CHARACTER_SHEET_NAME}!A2:I`});
   const members = new Map();
   (result.data.values || []).forEach((r,i)=>{
     if (String(r[0]) !== guildId || !r[1]) return;
-    members.set(String(r[1]), {name: String(r[3] || '未命名'), level: v421Level(r[4]), job: String(r[5] || '').normalize('NFKC').trim(), extraCharacters: r[6] || '', row:i+2, rawLevel:r[4], rawJob:r[5]});
+    members.set(String(r[1]), {name: String(r[3] || '未命名'), level: v421Level(r[4]), job: canonicalJob(r[5]), extraCharacters: r[6] || '', row:i+2, rawLevel:r[4], rawJob:r[5]});
   });
   const issues = [], characters = [];
   for (const [userId, m] of members.entries()) {
     m.characters = [];
     const add = (c, slot, raw) => {
-      const reason = !c ? '無法辨識等級與職業格式' : !Number.isInteger(c.level) || c.level < 1 || c.level > 300 ? '等級缺失或不在 1～300 範圍' : !c.job.trim() ? '缺少職業' : '';
+      const reason = !c ? '無法辨識等級與職業格式' : !Number.isInteger(c.level) || c.level < 1 || c.level > 300 ? '等級缺失或不在 1～300 範圍' : !c.job.trim() ? '缺少職業' : !JOBS.includes(canonicalJob(c.job)) ? '未辨識職業名稱' : '';
       if(reason) {issues.push({name:m.name,userId,row:m.row,slot,raw,reason}); return;}
-      const entry = {userId, name:m.name, level:c.level, job:c.job.trim(), slot};
+      const entry = {userId, name:m.name, level:c.level, job:canonicalJob(c.job), slot};
       m.characters.push(entry); characters.push(entry);
     };
     add(m, '主號', `等級：${m.rawLevel ?? '空白'}／職業：${m.rawJob ?? '空白'}`);
-    String(m.extraCharacters).split(/[/／、,，;；\n]+/).map(x=>x.trim()).filter(Boolean).forEach((raw,i)=>add(v421Extra(raw),`小號 ${i+1}`,raw));
+    splitLegacy(m.extraCharacters).forEach((raw,i)=>add(v421Extra(raw),`小號 ${i+1}`,raw));
   }
   return {members:[...members.values()], characters, invalid:issues.length, issues};
 }
@@ -694,7 +711,7 @@ async function v421Handle(message, content, sheets, spreadsheetId) {
     } catch (error) { console.error('異常角色權限重新驗證失敗', error); }
   }
   if (!authorized) {
-    await message.reply('此功能僅供伺服器擁有者、管理員或指定公會幹部使用（V4.2.3）。'); return true;
+    await message.reply('此功能僅供伺服器擁有者、管理員或指定公會幹部使用（V4.2.4）。'); return true;
   }
   const {issues}=await v41Read(sheets,spreadsheetId,message.guild.id);
   const lines=issues.map((x,i)=>`${i+1}. **${v41Safe(x.name)}**｜${x.slot}｜試算表第 ${x.row} 列\n原始資料：${v41Safe(x.raw)}\n原因：${x.reason}`);
@@ -702,7 +719,7 @@ async function v421Handle(message, content, sheets, spreadsheetId) {
   const dm=await message.author.createDM().catch(()=>null);
   if(!dm) {await message.reply('無法開啟私訊，請開啟伺服器成員私訊後重試。'); return true;}
   try {
-    await v41Send({channel:dm},'⚠️ EtheReal｜角色資料異常清單',lines.length?lines:['沒有發現格式異常。'],`共 ${issues.length} 筆｜唯讀檢查｜V4.2.3`);
+    await v41Send({channel:dm},'⚠️ EtheReal｜角色資料異常清單',lines.length?lines:['沒有發現格式異常。'],`共 ${issues.length} 筆｜唯讀檢查｜V4.2.4`);
     await message.reply('異常檢查結果已傳送至你的私訊。');
   } catch(error) {console.error('異常清單私訊失敗',error); await message.reply('無法傳送私訊，請確認私訊設定後重試。');}
   return true;
@@ -743,9 +760,9 @@ async function v41Handle(message, content, sheets, spreadsheetId) {
     members.sort((a,b)=>b.level-a.level || a.name.localeCompare(b.name,'zh-Hant'));
     lines = members.map((m,i)=>`${i+1}. **${v41Safe(m.name)}**｜${m.characters.map(c=>`${c.level}${v41Safe(c.job)}`).join(' / ') || '資料格式異常'}`);
   } else if (cmd==='角色查詢') {
-    const q=arg.trim().toLowerCase();
+    const q=arg.trim().toLowerCase(); const alias=canonicalJob(arg); 
     const numeric=q.match(/^(\d{1,3})(\+)?$/);
-    const found=characters.filter(c=>numeric ? (numeric[2] ? c.level>=Number(numeric[1]) : c.level===Number(numeric[1])) : c.name.toLowerCase().includes(q)||c.job.toLowerCase().includes(q));
+    const found=characters.filter(c=>numeric ? (numeric[2] ? c.level>=Number(numeric[1]) : c.level===Number(numeric[1])) : c.name.toLowerCase().includes(q)||c.job.toLowerCase().includes(q)||c.job===alias);
     found.sort((a,b)=>b.level-a.level);
     lines=found.map(c=>`**${v41Safe(c.name)}**｜${c.slot}｜Lv.${c.level} ${v41Safe(c.job)}`);
   } else if (cmd==='職業統計') {
@@ -768,7 +785,7 @@ async function v42Handle(message, content, sheets, spreadsheetId) {
   const match=content.match(/^-(等級排行|主號排行|小號排行|全角色排行|職業排行|我的排名)(?:\s+(.*))?$/);
   if(!match) return false;
   if(!message.member?.roles.cache.has(REGISTER_ROLE_ID) && !message.member?.permissions.has('Administrator')) {await message.reply('此功能僅供公會成員使用。'); return true;}
-  const [,cmd,raw='']=match; const job=raw.trim();
+  const [,cmd,raw='']=match; const job=canonicalJob(raw);
   if(cmd==='職業排行' && !JOBS.includes(job)) {await message.reply('使用方式：`-職業排行 冰雷`\n可選職業：'+JOBS.join('／')); return true;}
   const {characters,invalid}=await v41Read(sheets,spreadsheetId,message.guild.id);
   const mains=characters.filter(c=>c.slot==='主號'), extras=characters.filter(c=>c.slot!=='主號');
