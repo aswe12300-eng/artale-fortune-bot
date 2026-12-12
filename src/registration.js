@@ -432,6 +432,9 @@ async function trySetNickname(
   nickname,
   reason
 ) {
+  if (member.id === member.guild.ownerId) {
+    return {changed:false, message:`👑 你是伺服器擁有者，角色資料可正常更新，但 Discord 不允許 Bot 修改你的暱稱。請手動修改為：**${nickname}**`};
+  }
   try {
     await member.setNickname(
       nickname,
@@ -643,11 +646,11 @@ async function v41Read(sheets, spreadsheetId, guildId) {
   const valid = c => c && Number.isInteger(c.level) && c.level >= 1 && c.level <= 300 && c.job.trim();
   let invalid = 0;
   const characters = [];
-  for (const m of members.values()) {
+  for (const [userId, m] of members.entries()) {
     m.characters = [];
     const add = (c, slot) => {
       if (!valid(c)) { invalid++; return; }
-      const entry = {name:m.name, level:c.level, job:c.job.trim(), slot};
+      const entry = {userId, name:m.name, level:c.level, job:c.job.trim(), slot};
       m.characters.push(entry); characters.push(entry);
     };
     add(m, '主號');
@@ -707,6 +710,35 @@ async function v41Handle(message, content, sheets, spreadsheetId) {
   return true;
 }
 
+function v42Rank(characters) {
+  const sorted = [...characters].sort((a,b)=>b.level-a.level || a.name.localeCompare(b.name,'zh-Hant') || a.userId.localeCompare(b.userId) || a.slot.localeCompare(b.slot));
+  let rank=0;
+  return sorted.map((c,i)=>{ if(i===0 || c.level!==sorted[i-1].level) rank=i+1; return {...c,rank}; });
+}
+async function v42Handle(message, content, sheets, spreadsheetId) {
+  const match=content.match(/^-(等級排行|主號排行|小號排行|全角色排行|職業排行|我的排名)(?:\s+(.*))?$/);
+  if(!match) return false;
+  if(!message.member?.roles.cache.has(REGISTER_ROLE_ID) && !message.member?.permissions.has('Administrator')) {await message.reply('此功能僅供公會成員使用。'); return true;}
+  const [,cmd,raw='']=match; const job=raw.trim();
+  if(cmd==='職業排行' && !JOBS.includes(job)) {await message.reply('使用方式：`-職業排行 冰雷`\n可選職業：'+JOBS.join('／')); return true;}
+  const {characters,invalid}=await v41Read(sheets,spreadsheetId,message.guild.id);
+  const mains=characters.filter(c=>c.slot==='主號'), extras=characters.filter(c=>c.slot!=='主號');
+  const note='依登記等級統計｜同等級並列'+(invalid?`｜${invalid} 筆異常未計入`:'');
+  const line=c=>`${c.rank===1?'🥇':c.rank===2?'🥈':c.rank===3?'🥉':'#'+c.rank} **${v41Safe(c.name)}**｜${c.slot}｜Lv.${c.level} ${v41Safe(c.job)}`;
+  let lines;
+  if(cmd==='我的排名') {
+    const mine=characters.filter(c=>c.userId===message.author.id);
+    const rankAll=v42Rank(characters), rankMain=v42Rank(mains), rankExtra=v42Rank(extras);
+    const get=(list,c)=>list.find(x=>x.userId===c.userId && x.slot===c.slot)?.rank;
+    lines=mine.map(c=>`**${c.slot}｜Lv.${c.level} ${v41Safe(c.job)}**\n全角色：第 ${get(rankAll,c)} 名／${characters.length} 隻｜${c.slot==='主號'?'主號':'小號'}：第 ${get(c.slot==='主號'?rankMain:rankExtra,c)} 名｜職業：第 ${get(v42Rank(characters.filter(x=>x.job===c.job)),c)} 名`);
+  } else {
+    const pool=cmd==='小號排行'?extras:cmd==='全角色排行'?characters:cmd==='職業排行'?characters.filter(c=>c.job===job):mains;
+    lines=v42Rank(pool).map(line);
+  }
+  await v41Send(message,`🍁 EtheReal｜${cmd}${cmd==='職業排行'?' '+job:''}`,lines,note);
+  return true;
+}
+
 function setupRegistration(client) {
   const sheets = createSheetsClient();
   const spreadsheetId = process.env.SHEET_ID;
@@ -762,6 +794,7 @@ function setupRegistration(client) {
         const content =
           message.content.trim();
 
+        if (await v42Handle(message, content, sheets, spreadsheetId)) return;
         if (await v41Handle(message, content, sheets, spreadsheetId)) return;
 
         if (
