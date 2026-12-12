@@ -29,7 +29,8 @@ const JOBS = [
   "夜使者",
   "暗影神偷",
   "拳霸",
-  "槍神"
+  "槍神",
+  "聖劍士", "烈焰", "破風", "暗夜", "閃雷"
 ];
 
 function createSheetsClient() {
@@ -79,8 +80,8 @@ function createRegisterPanel(member) {
       `✅ 同步至公會 Google 試算表\n` +
       `✅ 一般會員自動修改伺服器暱稱\n\n` +
 
-      `暱稱格式：角色名稱 / 等級職業 / 其他角色\n` +
-      `範例：晴晴兒 /168冰雷 /135主教\n\n` +
+      `暱稱格式：角色名稱等級職業/其他角色\n` +
+      `範例：晴晴兒175冰雷/164夜使者/140主教\n\n` +
 
       `⚠️ 若你是伺服器擁有者、管理員，或你的最高身分組高於機器人，Discord 將無法讓 Bot 自動改名，請依照 Bot 提供的格式自行修改。\n\n` +
 
@@ -155,9 +156,9 @@ function createExistingMemberRegisterPanel(member) {
       `✅ 一般會員自動修改 Discord 暱稱\n\n` +
 
       `**暱稱格式**\n` +
-      `角色名稱 / 等級職業 / 其他角色\n\n` +
+      `角色名稱等級職業/其他角色\n\n` +
 
-      `例如：晴晴兒 /168冰雷 /135主教\n\n` +
+      `例如：晴晴兒175冰雷/164夜使者/140主教\n\n` +
 
       `⚠️ 管理員、伺服器擁有者，或身分組高於 Bot 的成員，請依照完成後顯示的格式自行修改暱稱。`
     )
@@ -215,26 +216,17 @@ function createRegisterModal(job) {
     .setRequired(true)
     .setMaxLength(3);
 
-  const extraInput = new TextInputBuilder()
-    .setCustomId("character_extra")
-    .setLabel("其他角色（選填）")
-    .setPlaceholder("例如：135主教/120夜使者")
-    .setStyle(TextInputStyle.Short)
-    .setRequired(false)
-    .setMaxLength(80);
-
   modal.addComponents(
     new ActionRowBuilder().addComponents(nameInput),
-    new ActionRowBuilder().addComponents(levelInput),
-    new ActionRowBuilder().addComponents(extraInput)
+    new ActionRowBuilder().addComponents(levelInput)
   );
 
   return modal;
 }
 
-function createLevelUpdateModal() {
+function createLevelUpdateModal(target = "main", initial = "") {
   const modal = new ModalBuilder()
-    .setCustomId("character_update_level_modal")
+    .setCustomId(`character_update_level_modal:${target}`)
     .setTitle("更新角色等級");
 
   const levelInput = new TextInputBuilder()
@@ -245,12 +237,35 @@ function createLevelUpdateModal() {
     .setRequired(true)
     .setMaxLength(3);
 
+  if (initial) levelInput.setValue(String(initial));
   modal.addComponents(
     new ActionRowBuilder().addComponents(levelInput)
   );
 
   return modal;
 }
+function extraList(data) {
+  return String(data.extraCharacters || "").split("/").map(x => x.trim()).filter(Boolean);
+}
+function parseExtra(text) {
+  const m = text.match(/^(\d{1,3})\s*(.+)$/);
+  return m ? { level: Number(m[1]), job: m[2] } : null;
+}
+function createTargetSelect(data, requested = "") {
+  const options = [{label: `主號｜${data.level}${data.job}`, value: "main"}];
+  extraList(data).slice(0,24).forEach((text,i) => {
+    if (parseExtra(text) && text.length <= 40 && !text.includes(":")) options.push({label: `小號 ${i+1}｜${text}`.slice(0,100), value: String(i)});
+  });
+  return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+    .setCustomId(`character_level_target:${requested}`)
+    .setPlaceholder("選擇要更新的角色").addOptions(options));
+}
+function createExtraModal(job) {
+  return new ModalBuilder().setCustomId(`character_add_extra_modal:${job}`).setTitle(`新增小號｜${job}`)
+    .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder()
+      .setCustomId("character_new_level").setLabel("角色等級").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(3)));
+}
+
 async function ensureCharacterSheet(sheets, spreadsheetId) {
   const metadata = await sheets.spreadsheets.get({
     spreadsheetId
@@ -400,8 +415,7 @@ async function saveCharacterRegistration(
 
 function buildNickname(data) {
   const full = [
-    data.characterName,
-    `${data.level}${data.job}`,
+    `${data.characterName}${data.level}${data.job}`,
     data.extraCharacters
   ]
     .filter(Boolean)
@@ -585,7 +599,8 @@ function createRegisteredMemberPanel(
         .setEmoji("⬆️")
         .setStyle(
           ButtonStyle.Success
-        )
+        ),
+      new ButtonBuilder().setCustomId("character_add_extra").setLabel("新增小號").setEmoji("➕").setStyle(ButtonStyle.Secondary)
     );
 
   return {
@@ -719,7 +734,7 @@ function setupRegistration(client) {
         ) {
           const match =
             content.match(
-              /^-更新等級\s+(\d{1,3})$/
+              /^-更新等級(?:\s+(\d{1,3}))?$/
             );
 
           if (!match) {
@@ -731,11 +746,10 @@ function setupRegistration(client) {
           }
 
           const newLevel =
-            Number(match[1]);
+            match[1] ? Number(match[1]) : null;
 
           if (
-            newLevel < 1 ||
-            newLevel > 300
+            newLevel !== null && (newLevel < 1 || newLevel > 300)
           ) {
             await message.reply(
               "角色等級請填入 1～300 之間的數字。"
@@ -761,44 +775,7 @@ function setupRegistration(client) {
             return;
           }
 
-          data.level = newLevel;
-
-          data.discordName =
-            message.author.username;
-
-          data.updatedAt =
-            new Date().toLocaleString(
-              "zh-TW",
-              {
-                timeZone:
-                  "Asia/Taipei"
-              }
-            );
-
-          const names =
-            buildNickname(data);
-
-          data.nickname =
-            names.nickname;
-
-          await saveCharacterRegistration(
-            sheets,
-            spreadsheetId,
-            data
-          );
-
-          const nickResult =
-            await trySetNickname(
-              message.member,
-              data.nickname,
-              "更新角色等級"
-            );
-
-          await message.reply(
-            `✅ 等級已更新為 **${newLevel}${data.job}**。\n` +
-            `${nickResult.message}\n` +
-            "📄 Google 試算表已同步。"
-          );
+          await message.reply({content: "請選擇要更新的角色（再確認等級）：", components: [createTargetSelect(data, newLevel === null ? "" : String(newLevel))]});
 
           return;
         }
@@ -859,6 +836,46 @@ function setupRegistration(client) {
     "interactionCreate",
     async interaction => {
       try {
+        if (interaction.isButton() && interaction.customId === "character_add_extra") {
+          await interaction.reply({content:"請選擇小號職業：", components:[createJobSelect("character_add_extra_job", "請選擇小號職業")], ephemeral:true});
+          return;
+        }
+        if (interaction.isStringSelectMenu() && interaction.customId === "character_add_extra_job") {
+          if (!JOBS.includes(interaction.values[0])) return interaction.reply({content:"職業無效。",ephemeral:true});
+          await interaction.showModal(createExtraModal(interaction.values[0]));
+          return;
+        }
+        if (interaction.isStringSelectMenu() && interaction.customId.startsWith("character_level_target:")) {
+          const target = interaction.values[0];
+          // Bind selection to the displayed character, not just its position.
+          const option = interaction.component.options.find(o => o.value === target);
+          if (!option) return interaction.reply({content:"請重新選擇角色。",ephemeral:true});
+          const snapshot = option.label.split("｜").slice(1).join("｜");
+          await interaction.showModal(createLevelUpdateModal(`${target}:${snapshot}`, interaction.customId.split(":")[1]));
+          return;
+        }
+        if (interaction.isModalSubmit() && interaction.customId.startsWith("character_add_extra_modal:")) {
+          await interaction.deferReply({ephemeral:true});
+          const job = interaction.customId.split(":")[1];
+          const raw = interaction.fields.getTextInputValue("character_new_level").trim();
+          const level = Number(raw);
+          if (!JOBS.includes(job) || !/^\d{1,3}$/.test(raw) || level < 1 || level > 300) return interaction.editReply("請填入有效職業及 1～300 等級。");
+          const data = await getCharacterRegistration(sheets, spreadsheetId, interaction.guild.id, interaction.user.id);
+          if (!data) return interaction.editReply("請先登記主號。");
+          const extras = extraList(data);
+          if (extras.length >= 24) return interaction.editReply("最多支援 24 個小號。");
+          extras.push(`${level}${job}`);
+          data.extraCharacters = extras.join("/");
+          data.discordName = interaction.user.username;
+          data.updatedAt = new Date().toLocaleString("zh-TW", {timeZone:"Asia/Taipei"});
+          data.nickname = buildNickname(data).nickname;
+          await saveCharacterRegistration(sheets, spreadsheetId, data);
+          const nick = await trySetNickname(interaction.member, data.nickname, "新增小號");
+          await sendRegistrationLog(interaction,data,"新增小號完成").catch(console.error);
+          await interaction.editReply({...createRegisteredMemberPanel(interaction.user,data),content:`✅ 已新增 ${level}${job}。\n${nick.message}\n📄 Google 試算表已同步。`});
+          return;
+        }
+
         if (
           interaction.isButton() &&
           interaction.customId ===
@@ -881,9 +898,10 @@ function setupRegistration(client) {
           interaction.customId ===
             "character_update_level"
         ) {
-          await interaction.showModal(
-            createLevelUpdateModal()
-          );
+          await interaction.deferReply({ephemeral:true});
+          const data = await getCharacterRegistration(sheets, spreadsheetId, interaction.guild.id, interaction.user.id);
+          if (!data) return interaction.editReply("請先登記主號。");
+          await interaction.editReply({content:"請選擇要更新的角色：", components:[createTargetSelect(data)]});
 
           return;
         }
@@ -1009,8 +1027,7 @@ function setupRegistration(client) {
         }
                 if (
           interaction.isModalSubmit() &&
-          interaction.customId ===
-            "character_update_level_modal"
+          interaction.customId.startsWith("character_update_level_modal:")
         ) {
           await interaction.deferReply({
             ephemeral: true
@@ -1066,7 +1083,20 @@ function setupRegistration(client) {
             return;
           }
 
-          data.level = newLevel;
+          const [, target, snapshot] = interaction.customId.split(":");
+          let updatedJob = data.job;
+          if (target === "main") {
+            if (`${data.level}${data.job}` !== snapshot) return interaction.editReply("角色資料已變更，請重新選擇。");
+            data.level = newLevel;
+          } else {
+            const extras = extraList(data);
+            const index = Number(target);
+            const selected = parseExtra(extras[index] || "");
+            if (!Number.isInteger(index) || !selected || extras[index] !== snapshot) return interaction.editReply("角色資料已變更，請重新選擇。");
+            updatedJob = selected.job;
+            extras[index] = `${newLevel}${updatedJob}`;
+            data.extraCharacters = extras.join("/");
+          }
 
           data.discordName =
             interaction.user.username;
@@ -1106,7 +1136,7 @@ function setupRegistration(client) {
           );
 
           await interaction.editReply(
-            `✅ 等級已更新為 **${newLevel}${data.job}**。\n` +
+            `✅ 等級已更新為 **${newLevel}${updatedJob}**。\n` +
             `${nickResult.message}\n` +
             "📄 Google 試算表已同步。"
           );
@@ -1143,16 +1173,8 @@ function setupRegistration(client) {
               )
               .trim();
 
-          const extraCharacters =
-            interaction.fields
-              .getTextInputValue(
-                "character_extra"
-              )
-              .trim()
-              .replace(
-                /^\/+|\/+$/g,
-                ""
-              );
+          const previous = await getCharacterRegistration(sheets, spreadsheetId, interaction.guild.id, interaction.user.id);
+          const extraCharacters = previous?.extraCharacters || "";
 
           if (
             !/^\d{1,3}$/.test(
@@ -1241,12 +1263,10 @@ function setupRegistration(client) {
               ? "\n⚠️ Discord 暱稱上限為 32 字，因此建議暱稱已自動截短。"
               : "";
 
-          await interaction.editReply(
-            "✅ 角色登記完成！\n" +
-            `${nickResult.message}` +
-            `${truncatedNotice}\n` +
-            "📄 資料已同步至 Google 試算表。"
-          );
+          await interaction.editReply({
+            ...createRegisteredMemberPanel(interaction.user, data),
+            content: "✅ 角色登記完成！\n" + nickResult.message + truncatedNotice + "\n📄 資料已同步至 Google 試算表。\n可點擊「新增小號」繼續登記。"
+          });
 
           return;
         }
