@@ -463,7 +463,7 @@ async function trySetNickname(
 async function sendRegistrationLog(
   interaction,
   data,
-  action = "角色登記完成"
+  action = "角色登記完成", before = null
 ) {
   const channel =
     interaction.guild.channels.cache.get(
@@ -513,6 +513,7 @@ async function sendRegistrationLog(
     )
     .setTimestamp();
 
+  if (before !== null) embed.addFields({name:"修改前",value:before.slice(0,1024)||"無"},{name:"修改後",value:buildNickname(data).full.slice(0,1024)||"無"});
   await channel.send({
     embeds: [embed]
   });
@@ -575,8 +576,7 @@ function createRegisteredMemberPanel(
   const embed =
     formatCharacterEmbed(user, data)
       .setDescription(
-        "你已經完成角色登記，" +
-        "可以使用下方按鈕更新資料。"
+        `你已經完成角色登記，可以使用下方按鈕更新資料。\n已登記 ${1+extraList(data).length} 隻角色｜完整暱稱 ${buildNickname(data).full.length}/32 字${buildNickname(data).full.length>32?"（超過上限）":""}`
       );
 
   const row =
@@ -605,9 +605,33 @@ function createRegisteredMemberPanel(
 
   return {
     embeds: [embed],
-    components: [row]
+    components: [row,
+      new ActionRowBuilder().addComponents(v3Button("job","修改職業"),v3Button("promote","更換主號"),v3Button("order","調整順序"),v3Button("delete","刪除小號",ButtonStyle.Danger)),
+      new ActionRowBuilder().addComponents(v3Button("name","修改角色名稱"),v3Button("sync","重新同步暱稱"))]
   };
 }
+
+function v3Button(id,label,style=ButtonStyle.Secondary) {
+  return new ButtonBuilder().setCustomId(`v3:${id}`).setLabel(label).setStyle(style);
+}
+function v3Snapshot(data) {
+  return require("crypto").createHash("sha256").update(JSON.stringify([data.characterName,data.level,data.job,data.extraCharacters])).digest("hex").slice(0,16);
+}
+function v3Select(data,action) {
+  const options=[];
+  if(action === "job") options.push({label:`主號｜${data.level}${data.job}`,value:"main"});
+  extraList(data).slice(0,24).forEach((x,i)=>{
+    if(action === "delete" || action === "order" || parseExtra(x)) options.push({label:`小號 ${i+1}｜${x}`.slice(0,100),value:String(i)});
+  });
+  if(!options.length) return null;
+  return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId(`v3:pick:${action}:${v3Snapshot(data)}`).setPlaceholder("選擇角色").addOptions(options));
+}
+function v3Modal(id,title,label,value,max=20) {
+  const input=new TextInputBuilder().setCustomId("value").setLabel(label).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(max);
+  if(value) input.setValue(String(value));
+  return new ModalBuilder().setCustomId(`v3:${id}`).setTitle(title).addComponents(new ActionRowBuilder().addComponents(input));
+}
+
 function setupRegistration(client) {
   const sheets = createSheetsClient();
   const spreadsheetId = process.env.SHEET_ID;
@@ -836,6 +860,68 @@ function setupRegistration(client) {
     "interactionCreate",
     async interaction => {
       try {
+
+        if (interaction.customId?.startsWith("v3:")) {
+          const [, step, action, hash, target] = interaction.customId.split(":");
+          // All changes use the clicking member's own registration.
+          if (interaction.isButton() && ["job","promote","order","delete"].includes(step)) {
+            await interaction.deferReply({ephemeral:true});
+            const data=await getCharacterRegistration(sheets,spreadsheetId,interaction.guild.id,interaction.user.id);
+            if(!data) return interaction.editReply("請先登記角色。");
+            const row=v3Select(data,step);
+            return interaction.editReply(row?{content:"請選擇角色：",components:[row]}:"沒有可操作的小號。");
+          }
+          if(interaction.isButton() && step === "name") {
+            return interaction.showModal(v3Modal("rename","修改角色名稱","新的角色名稱","",20));
+          }
+          if(interaction.isStringSelectMenu() && step === "pick") {
+            const selected=interaction.values[0];
+            if(action === "job") return interaction.reply({ephemeral:true,content:"請選擇新職業：",components:[createJobSelect(`v3:apply:job:${hash}:${selected}`,"選擇新職業")]});
+            if(action === "order") return interaction.showModal(v3Modal(`apply:order:${hash}:${selected}`,"調整小號順序","移至第幾個小號（從 1 開始）","",2));
+            return interaction.reply({ephemeral:true,content:action === "delete"?"確定刪除選定小號？":"確定將選定小號設為主號？原主號將移入小號，角色名稱維持不變。",components:[new ActionRowBuilder().addComponents(v3Button(`apply:${action}:${hash}:${selected}`,"確認",ButtonStyle.Danger),v3Button("cancel","取消"))]});
+          }
+          if(interaction.isButton() && step === "cancel") return interaction.update({content:"已取消。",components:[]});
+          await interaction.deferReply({ephemeral:true});
+          const data=await getCharacterRegistration(sheets,spreadsheetId,interaction.guild.id,interaction.user.id);
+          if(!data) return interaction.editReply("請先登記角色。");
+          if(step === "apply" && hash !== v3Snapshot(data)) return interaction.editReply("資料已變更，請重新開啟面板操作。");
+          const before=buildNickname(data).full;
+          const extras=extraList(data);
+          const index=Number(target);
+          let label="";
+          if(step === "rename" && interaction.isModalSubmit()) {
+            const name=interaction.fields.getTextInputValue("value").trim();
+            if(!name || name.includes("/")) return interaction.editReply("名稱不可空白或包含斜線。");
+            data.characterName=name; label="修改角色名稱";
+          } else if(step === "sync" && interaction.isButton()) { label="重新同步暱稱"; }
+          else if(step === "apply") {
+            if(target !== "main" && (!Number.isInteger(index)||index<0||index>=extras.length)) return interaction.editReply("角色不存在。");
+            if(action === "job" && interaction.isStringSelectMenu()) {
+              const job=interaction.values[0];
+              if(!JOBS.includes(job)) return interaction.editReply("職業無效。");
+              if(target === "main") data.job=job;
+              else {const old=parseExtra(extras[index]); if(!old) return interaction.editReply("舊資料格式不符。"); extras[index]=`${old.level}${job}`;}
+              label="修改角色職業";
+            } else if(action === "delete" && interaction.isButton() && target !== "main") {extras.splice(index,1);label="刪除小號";}
+            else if(action === "promote" && interaction.isButton() && target !== "main") {
+              const old=parseExtra(extras[index]); if(!old) return interaction.editReply("舊資料格式不符。");
+              extras[index]=`${data.level}${data.job}`;data.level=old.level;data.job=old.job;label="更換主號";
+            } else if(action === "order" && interaction.isModalSubmit() && target !== "main") {
+              const raw=interaction.fields.getTextInputValue("value").trim();const pos=Number(raw);
+              if(!/^\d+$/.test(raw)||pos<1||pos>extras.length) return interaction.editReply(`請輸入 1～${extras.length}。`);
+              extras.splice(pos-1,0,extras.splice(index,1)[0]);label="調整小號順序";
+            } else return interaction.editReply("操作無效。");
+            data.extraCharacters=extras.join("/");
+          } else return interaction.editReply("操作無效。");
+          data.discordName=interaction.user.username;
+          data.updatedAt=new Date().toLocaleString("zh-TW",{timeZone:"Asia/Taipei"});
+          const names=buildNickname(data);data.nickname=names.nickname;
+          await saveCharacterRegistration(sheets,spreadsheetId,data);
+          const nick=await trySetNickname(interaction.member,data.nickname,label);
+          await sendRegistrationLog(interaction,data,label,before).catch(console.error);
+          return interaction.editReply({...createRegisteredMemberPanel(interaction.user,data),content:`✅ ${label}完成。\n${nick.message}\n📄 Google 試算表已同步。${names.full.length>32?"\n⚠️ 完整暱稱超過 32 字，Discord 暱稱已截短，試算表仍保留角色資料。":""}`});
+        }
+
         if (interaction.isButton() && interaction.customId === "character_add_extra") {
           await interaction.reply({content:"請選擇小號職業：", components:[createJobSelect("character_add_extra_job", "請選擇小號職業")], ephemeral:true});
           return;
@@ -1084,6 +1170,7 @@ function setupRegistration(client) {
           }
 
           const [, target, snapshot] = interaction.customId.split(":");
+          const before = buildNickname(data).full;
           let updatedJob = data.job;
           if (target === "main") {
             if (`${data.level}${data.job}` !== snapshot) return interaction.editReply("角色資料已變更，請重新選擇。");
@@ -1132,7 +1219,7 @@ function setupRegistration(client) {
           await sendRegistrationLog(
             interaction,
             data,
-            "角色等級更新完成"
+            "角色等級更新完成", before
           );
 
           await interaction.editReply(
